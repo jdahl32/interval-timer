@@ -2577,290 +2577,6 @@ var qrcode = function() {
     return qrcode;
 }));
 </script>
-<script>/* Applause synthesizer (Walk-off: bat crack, rising crowd, stadium pop). Every sound is built from noise and tones (no audio files),
-   rendered once into a buffer with an OfflineAudioContext, then played as one sound.
-
-   What makes it sound real:
-   - each clap is a very short snap (a few ms of filtered noise), not a long "shh"
-   - each person's hands have their own tone (cupped = deeper, flat = brighter)
-   - people sit at different distances: near ones louder and brighter, far ones softer,
-     duller and wetter
-   - everything sits in a room (a generated reverb), bigger for the arena
-   - a few people start first and the rest join; at the end people slow down and stop
-     one by one
-   - crowd noise is a set of voice-like formant "yeahs", not plain hiss */
-const Applause = (() => {
-  const SR = 44100;
-  const rnd = (a, b) => a + Math.random() * (b - a);
-
-  function noiseBuffer(ctx, secs){
-    const b = ctx.createBuffer(1, Math.ceil(secs * ctx.sampleRate), ctx.sampleRate), d = b.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    return b;
-  }
-
-  // Room sound: early reflections plus a decaying, darkening tail, slightly different per ear
-  function roomImpulse(ctx, secs, brightness){
-    const len = Math.ceil(secs * ctx.sampleRate), b = ctx.createBuffer(2, len, ctx.sampleRate);
-    for (let ch = 0; ch < 2; ch++){
-      const d = b.getChannelData(ch); let y = 0;
-      for (let i = 0; i < len; i++){
-        const t = i / ctx.sampleRate;
-        const a = brightness * Math.exp(-t * 3.2) + 0.04;            // highs die away faster
-        y += a * ((Math.random() * 2 - 1) - y);
-        d[i] = y * Math.exp(-t * 6.9 / secs);
-      }
-      for (let k = 0; k < 7; k++){                                    // a few early echoes
-        const at = Math.floor(rnd(0.004, 0.045) * ctx.sampleRate);
-        d[at] += rnd(-0.6, 0.6) * Math.exp(-k * 0.3);
-      }
-    }
-    return b;
-  }
-
-  // Signal path: near (dry) bus and a room bus, both into the master
-  function stage(ctx, master, roomSecs, roomLevel, brightness){
-    const dry = ctx.createGain(); dry.connect(master);
-    const verb = ctx.createConvolver(); verb.buffer = roomImpulse(ctx, roomSecs, brightness); verb.normalize = true;
-    const wet = ctx.createGain(); wet.gain.value = roomLevel;
-    verb.connect(wet).connect(master);
-    return {dry, verb};
-  }
-
-  // One person clapping
-  function clapper(ctx, st, noise, {start, end, rate, loud, dist}){
-    const cupped = Math.random() < 0.45;
-    const f1 = cupped ? rnd(650, 1150) : rnd(1300, 2400);
-    const q1 = cupped ? rnd(1.4, 2.4) : rnd(0.9, 1.6);
-    const bp1 = ctx.createBiquadFilter(); bp1.type = "bandpass"; bp1.frequency.value = f1; bp1.Q.value = q1;
-    const bp2 = ctx.createBiquadFilter(); bp2.type = "bandpass"; bp2.frequency.value = f1 * rnd(2, 2.8); bp2.Q.value = rnd(0.8, 1.4);
-    const g2 = ctx.createGain(); g2.gain.value = rnd(0.25, 0.6);
-    const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = cupped ? 180 : 320;
-    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 11000 - 7500 * dist;   // far = duller
-    const level = ctx.createGain(); level.gain.value = 1 / (1 + 3.5 * dist);
-    const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    const send = ctx.createGain(); send.gain.value = 0.12 + 0.75 * dist;                        // far = more room
-    const input = ctx.createGain();
-    input.connect(bp1); input.connect(bp2); bp2.connect(g2);
-    bp1.connect(hp); g2.connect(hp); hp.connect(lp).connect(level);
-    if (pan){ pan.pan.value = rnd(-0.85, 0.85) * (0.4 + 0.6 * dist); level.connect(pan); pan.connect(st.dry); pan.connect(send); }
-    else { level.connect(st.dry); level.connect(send); }
-    send.connect(st.verb);
-
-    const span = end - start, period = 1 / rate;
-    let t = start;
-    while (t < end){
-      const prog = (t - start) / span;                     // 0..1 through this person's clapping
-      const fadeIn = Math.min(1, (t - start) / 0.25);
-      const fadeOut = prog > 0.7 ? 1 - (prog - 0.7) / 0.3 * 0.75 : 1;
-      const v = loud * rnd(0.7, 1) * (0.35 + 0.65 * fadeIn) * fadeOut;
-      const s = ctx.createBufferSource(); s.buffer = noise; s.playbackRate.value = rnd(0.88, 1.12);
-      const g = ctx.createGain(), tau = cupped ? rnd(0.006, 0.011) : rnd(0.004, 0.008);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(v, t + 0.0004);
-      g.gain.setTargetAtTime(0.0001, t + 0.0006, tau);
-      s.connect(g).connect(input);
-      s.start(t, rnd(0, noise.duration - 0.2), tau * 9 + 0.01);
-      const slow = prog > 0.75 ? 1 + (prog - 0.75) * 0.7 : 1;      // tired hands slow down at the end
-      t += period * slow * rnd(0.9, 1.1);
-    }
-  }
-
-  function crowd(ctx, st, noise, {people, at = 0, len, rate = [3.5, 6], loud = 1, near = 0.2, join = 0.6}){
-    for (let i = 0; i < people; i++){
-      const dist = Math.random() < near ? rnd(0, 0.25) : rnd(0.3, 1);
-      const start = at + Math.pow(Math.random(), 2.2) * join;               // a few early, most soon after
-      const end = at + len - Math.pow(Math.random(), 0.7) * Math.min(1.6, len * 0.5);
-      clapper(ctx, st, noise, {start, end, rate: rnd(rate[0], rate[1]), loud: loud * rnd(0.6, 1), dist});
-    }
-  }
-
-
-  // Finger whistle: a pure tone with a little breath, swooping up and down
-  function whistle(ctx, st, noise, {at, pitch = 2400, level = 0.12, wolf = false}){
-    const o = ctx.createOscillator(), g = ctx.createGain(), vib = ctx.createOscillator(), vg = ctx.createGain();
-    o.type = "sine"; vib.frequency.value = rnd(5, 7); vg.gain.value = pitch * 0.012;
-    vib.connect(vg).connect(o.frequency);
-    const f = o.frequency;
-    if (wolf){
-      f.setValueAtTime(pitch * 0.75, at); f.exponentialRampToValueAtTime(pitch * 1.2, at + 0.22);
-      f.setValueAtTime(pitch * 0.95, at + 0.38); f.exponentialRampToValueAtTime(pitch * 1.15, at + 0.5);
-      f.exponentialRampToValueAtTime(pitch * 0.62, at + 0.95);
-    } else {
-      f.setValueAtTime(pitch * 0.8, at); f.exponentialRampToValueAtTime(pitch * 1.1, at + 0.12);
-      f.setValueAtTime(pitch * 1.1, at + 0.55); f.exponentialRampToValueAtTime(pitch * 0.9, at + 0.75);
-    }
-    const end = at + (wolf ? 1.0 : 0.8);
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.exponentialRampToValueAtTime(level, at + 0.04);
-    if (wolf){ g.gain.setValueAtTime(level, at + 0.3); g.gain.exponentialRampToValueAtTime(level * 0.15, at + 0.36); g.gain.exponentialRampToValueAtTime(level, at + 0.42); }
-    g.gain.setValueAtTime(level, end - 0.12); g.gain.exponentialRampToValueAtTime(0.0001, end);
-    // breath: a thin band of noise riding the whistle
-    const b = ctx.createBufferSource(); b.buffer = noise;
-    const bf = ctx.createBiquadFilter(); bf.type = "bandpass"; bf.frequency.value = pitch; bf.Q.value = 12;
-    const bg = ctx.createGain(); bg.gain.value = 0.35;
-    b.connect(bf).connect(bg).connect(g);
-    const send = ctx.createGain(); send.gain.value = 0.6;
-    o.connect(g); g.connect(st.dry); g.connect(send); send.connect(st.verb);
-    o.start(at); o.stop(end + 0.05); vib.start(at); vib.stop(end + 0.05); b.start(at, rnd(0, 1), end - at + 0.05);
-  }
-
-
-  // Crack of the bat (wood): a dry, broadband snap with a short woody knock under it.
-  // No sustained tones; those are what make a bat sound like metal.
-  function batCrack(ctx, st, noise, {at, level = 0.5}){
-    const out = ctx.createGain(), send = ctx.createGain(); send.gain.value = 0.9;   // echo off the stands
-    out.connect(st.dry); out.connect(send); send.connect(st.verb);
-    const layer = (type, f, q, v, tau, len, off = 0) => {
-      const s = ctx.createBufferSource(); s.buffer = noise; s.playbackRate.value = rnd(0.95, 1.05);
-      const flt = ctx.createBiquadFilter(); flt.type = type; flt.frequency.value = f; flt.Q.value = q;
-      const g = ctx.createGain(), t = at + off;
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(level * v, t + 0.0004);
-      g.gain.setTargetAtTime(0.0001, t + 0.0006, tau);
-      s.connect(flt).connect(g).connect(out); s.start(t, rnd(0, 1), len);
-    };
-    layer("highpass", 1800, 0.7, 1.0, 0.0025, 0.03);          // the sharp crack
-    layer("bandpass", 950, 1.1, 0.9, 0.009, 0.07);            // woody knock
-    layer("bandpass", 420, 1.0, 0.55, 0.006, 0.05);           // body
-    layer("lowpass", 160, 0.7, 0.6, 0.008, 0.06);             // thump
-    layer("bandpass", 2600, 1.2, 0.35, 0.002, 0.02, 0.0035);  // tiny split, like the grain giving
-  }
-
-  // Envelope from [time, level] points: rises are linear (smooth swell), falls are exponential (natural decay)
-  function envelope(param, points, scale = 1, shift = 0){
-    const p0 = points[0];
-    param.setValueAtTime(0.0001, 0);                     // silent until this voice's own curve begins
-    param.setValueAtTime(Math.max(0.0001, p0[1] * scale), Math.max(0, p0[0] + shift));
-    let prev = p0[1];
-    points.slice(1).forEach(([t, v]) => {
-      const tt = Math.max(0, t + shift), vv = Math.max(0.0001, v * scale);
-      if (v >= prev) param.linearRampToValueAtTime(vv, tt); else param.exponentialRampToValueAtTime(vv, tt);
-      prev = v;
-    });
-  }
-
-  // Many voices as formant-filtered noise, plus a few pitched "aahs" mixed low.
-  // Each voice follows the crowd envelope with its own timing (jitter), so the crowd
-  // never moves in lockstep. glide slides each voice's vowel, e.g. "ooh" opening to "aah".
-  function crowdVoices(ctx, st, noise, {points, voices = 24, f1 = [550, 1000], f2 = [1300, 2800], pitched = 10, level = 0.2,
-                                         rough = true, room = 0.9, q1 = [2.5, 5], jitter = 0, glide = null}){
-    const bus = ctx.createGain(), send = ctx.createGain(); send.gain.value = room;
-    bus.connect(st.dry); bus.connect(send); send.connect(st.verb);
-    const t0 = Math.max(0, points[0][0] - jitter), t1 = points[points.length - 1][0] + jitter;
-    const own = () => rnd(-jitter * 0.35, jitter);
-    const vowelGlide = (flt, range, off) => {
-      if (!glide) return;
-      const at = glide.at + off;
-      flt.frequency.setValueAtTime(flt.frequency.value, at);
-      flt.frequency.linearRampToValueAtTime(rnd(range[0], range[1]), at + glide.dur * rnd(0.7, 1.3));
-    };
-    for (let v = 0; v < voices; v++){
-      const off = own();
-      const s = ctx.createBufferSource(); s.buffer = noise; s.loop = true; s.playbackRate.value = rnd(0.85, 1.15);
-      const a = ctx.createBiquadFilter(); a.type = "bandpass"; a.frequency.value = rnd(f1[0], f1[1]); a.Q.value = rnd(q1[0], q1[1]);
-      const b = ctx.createBiquadFilter(); b.type = "bandpass"; b.frequency.value = rnd(f2[0], f2[1]); b.Q.value = rnd(3, 7);
-      if (glide){ vowelGlide(a, glide.f1, off); vowelGlide(b, glide.f2, off); }
-      const mix = ctx.createGain(); s.connect(a).connect(mix); s.connect(b).connect(mix);
-      const g = ctx.createGain(); envelope(g.gain, points, level * rnd(0.4, 1), off);
-      mix.connect(g);
-      if (rough){                    // the ragged flutter of lots of people yelling
-        const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = rnd(4, 11); lg.gain.value = rnd(0.15, 0.35);
-        lfo.connect(lg).connect(mix.gain); lfo.start(t0); lfo.stop(t1 + 0.05);
-      }
-      const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-      if (p){ p.pan.value = rnd(-0.9, 0.9); g.connect(p).connect(bus); } else g.connect(bus);
-      s.start(t0, rnd(0, 1)); s.stop(t1 + 0.05);
-    }
-    for (let v = 0; v < pitched; v++){
-      const off = own();
-      const o = ctx.createOscillator(); o.type = "sawtooth";
-      const base = rnd(220, 480); o.frequency.setValueAtTime(base, t0);
-      if (glide){ o.frequency.linearRampToValueAtTime(base * rnd(0.95, 1.05), glide.at + off);
-                  o.frequency.linearRampToValueAtTime(base * rnd(1.2, 1.5), glide.at + off + glide.dur); }   // voices lift as they cheer
-      o.frequency.linearRampToValueAtTime(base * rnd(0.95, 1.2), t1);
-      const vib = ctx.createOscillator(), vg = ctx.createGain(); vib.frequency.value = rnd(4.5, 6.5); vg.gain.value = base * 0.02;
-      vib.connect(vg).connect(o.frequency);
-      const a = ctx.createBiquadFilter(); a.type = "bandpass"; a.frequency.value = rnd(650, 950); a.Q.value = 4;
-      const b = ctx.createBiquadFilter(); b.type = "bandpass"; b.frequency.value = rnd(1150, 1650); b.Q.value = 5;
-      if (glide){ vowelGlide(a, [800, 1100], off); vowelGlide(b, [1400, 2000], off); }
-      const g = ctx.createGain(); envelope(g.gain, points, level * 0.035, off);
-      o.connect(a).connect(g); o.connect(b).connect(g); g.connect(bus);
-      o.start(t0); o.stop(t1 + 0.05); vib.start(t0); vib.stop(t1 + 0.05);
-    }
-  }
-
-  // The wall of sound under a big crowd: wide, dark noise with the same envelope
-  function wall(ctx, st, noise, {points, level = 0.25}){
-    const s = ctx.createBufferSource(); s.buffer = noise; s.loop = true;
-    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 900; bp.Q.value = 0.45;
-    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 3500;
-    const g = ctx.createGain(); envelope(g.gain, points, level);
-    const send = ctx.createGain(); send.gain.value = 1;
-    s.connect(bp).connect(lp).connect(g); g.connect(st.dry); g.connect(send); send.connect(st.verb);
-    s.start(points[0][0]); s.stop(points[points.length - 1][0] + 0.05);
-  }
-
-  function walkoff(c, st, n){
-    const POP = 1.4;
-    batCrack(c, st, n, {at:0.12, level:1.0});
-    // The "ooooh" rises while the ball flies, then the same voices open up into "aahh"
-    // and carry on under the cheering instead of stopping.
-    crowdVoices(c, st, n, {points:[[0.05,0.02],[0.3,0.06],[0.9,0.35],[POP-0.05,0.62],[POP+0.35,0.8],[POP+1.2,0.4],[POP+2.6,0.0001]],
-                            voices:12, f1:[480,820], f2:[950,1600], q1:[1.6,3], pitched:6, level:0.5, rough:false, room:0.45,
-                            jitter:0.12, glide:{at:POP-0.12, dur:0.4, f1:[700,1050], f2:[1500,2600]}});
-    // The roar: each voice joins on its own timing over about a quarter second
-    const roarPts = [[POP-0.15,0.04],[POP+0.12,1],[POP+0.55,0.95],[POP+1.0,0.62],[POP+1.8,0.75],[POP+2.6,0.5],[POP+3.4,0.68],[POP+4.6,0.3],[POP+6.0,0.0001]];
-    crowdVoices(c, st, n, {points:roarPts, voices:18, pitched:8, level:0.36, jitter:0.22});
-    wall(c, st, n, {points:[[POP-0.2,0.02],[POP+0.18,1],[POP+0.55,0.95],[POP+1.0,0.62],[POP+1.8,0.75],[POP+2.6,0.5],[POP+3.4,0.68],[POP+4.6,0.3],[POP+6.0,0.0001]], level:0.3});
-    // extra burst at the pop, swelling in over a fifth of a second rather than switching on
-    wall(c, st, n, {points:[[POP-0.12,0.05],[POP+0.1,1],[POP+0.5,0.6],[POP+1.2,0.0001]], level:0.45});
-    crowd(c, st, n, {people:50, at:POP+0.05, len:5.4, loud:0.5, near:0.06, join:0.5, rate:[4,6.5]});
-    whistle(c, st, n, {at:POP+0.5, pitch:2600, wolf:true, level:0.045});
-    whistle(c, st, n, {at:POP+1.7, pitch:2200, level:0.04});
-    whistle(c, st, n, {at:POP+2.9, pitch:2800, level:0.035});
-    whistle(c, st, n, {at:POP+3.8, pitch:2400, wolf:true, level:0.03});
-  }
-
-  // room: [seconds of echo, how much room, brightness]
-  const STYLES = {
-    walkoff: {name:"Walk-off", len:8.2, room:[3.0, 0.5, 0.35], build:(c,st,n)=>walkoff(c,st,n)},
-  };
-
-  const cache = {};
-  async function render(key){
-    if (cache[key]) return cache[key];
-    const def = STYLES[key];
-    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const ctx = new OAC(2, Math.ceil(def.len * SR), SR);
-    const master = ctx.createGain(); master.connect(ctx.destination);
-    const st = stage(ctx, master, ...def.room);
-    def.build(ctx, st, noiseBuffer(ctx, 2));
-    const buf = await new Promise((res, rej) => {
-      const p = ctx.startRendering(); if (p && p.then) p.then(res, rej); else ctx.oncomplete = e => res(e.renderedBuffer);
-    });
-    // Even out loudness across styles, then round off spiky peaks so nothing clips
-    let sum = 0, n = 0;
-    for (let ch = 0; ch < buf.numberOfChannels; ch++){
-      const d = buf.getChannelData(ch);
-      for (let i = 0; i < d.length; i++){ const a = d[i]*d[i]; if (a > 1e-6){ sum += a; n++; } }
-    }
-    const rms = n ? Math.sqrt(sum / n) : 0, k = rms ? 0.17 / rms : 1;
-    for (let ch = 0; ch < buf.numberOfChannels; ch++){
-      const d = buf.getChannelData(ch);
-      for (let i = 0; i < d.length; i++){ const v = d[i] * k; d[i] = Math.abs(v) < 0.6 ? v : Math.sign(v) * (0.6 + 0.35 * Math.tanh((Math.abs(v) - 0.6) / 0.35)); }
-      // gentle fade on the last 80 ms so the room tail never cuts off
-      const f = Math.floor(0.08 * SR);
-      for (let i = 0; i < f; i++) d[d.length - 1 - i] *= i / f;
-    }
-    return (cache[key] = buf);
-  }
-  function play(ac, buf, volume = 0.8){
-    const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = buf; g.gain.value = volume;
-    s.connect(g).connect(ac.destination); s.start(); return s;
-  }
-  return {STYLES, render, play};
-})();
-</script>
 <script>
 (() => {
   const BASE_URL = location.href.split("#")[0];   // works on whatever address the site lives at
@@ -3159,25 +2875,6 @@ const Applause = (() => {
   function openSheet(id){ $(id).classList.remove("hidden"); }
   function closeSheets(){ ["leadSheet","inviteSheet","joinSheet","codeSheet"].forEach(x => $(x).classList.add("hidden")); }
 
-  /* Walk-off applause at the end of each set, for workouts with a rest between sets
-     (Standard). It takes a few seconds to build, so it's prepared in the background
-     as soon as the workout starts. */
-  const applauseOn = () => active.sets > 1 && active.setRest > 0;
-  function warmApplause(){
-    if (!applauseOn() || typeof Applause === "undefined") return;
-    setTimeout(() => { Applause.render("walkoff").catch(() => {}); }, 400);
-  }
-  function applause(){
-    if (!soundOn || typeof Applause === "undefined") return cue("done");
-    if (!ac || ac.state !== "running") unlockAudio();
-    const asked = Date.now();
-    Applause.render("walkoff").then(buf => {
-      if (!ac || Date.now() - asked > 5000) return;            // too late to make sense
-      try{ Applause.play(ac, buf, 0.9); }catch(e){}
-    }).catch(() => cue("done"));
-    buzz([80, 60, 80, 60, 300]);
-  }
-
   function prepareRun(c, withPrep){
     active = c; plan = buildPlan(c, withPrep);
     starts = []; let acc = 0; plan.forEach(s => { starts.push(acc); acc += s.dur; }); total = acc;
@@ -3189,7 +2886,6 @@ const Applause = (() => {
     $("groupPill").classList.toggle("hidden", mode !== "group");
     renderPaused();
     show("run");
-    warmApplause();
   }
 
   function startSolo(){
@@ -3249,10 +2945,7 @@ const Applause = (() => {
       let i = 0; while (i < plan.length && el >= starts[i] + plan[i].dur) i++;
       if (i >= plan.length) return finish();
       if (i !== lastIdx){
-        if (lastIdx !== null){
-          if (plan[i].type === "setrest" && applauseOn()) applause();   // a set just ended
-          else cue(plan[i].type);
-        }
+        if (lastIdx !== null) cue(plan[i].type);
         showSeg(i); lastIdx = i; lastBeepSec = -1;
       }
       const s = plan[i], left = starts[i] + s.dur - el;
@@ -3331,8 +3024,7 @@ const Applause = (() => {
     renderPaused();
   }
   function finish(){
-    stopRun();
-    if (applauseOn()) applause(); else cue("done");
+    stopRun(); cue("done");
     const workSecs = plan.filter(s => s.type === "work").reduce((a,s) => a + s.dur, 0);
     $("doneMsg").textContent = `${active.rounds*active.sets} rounds · ${fmt(workSecs)} of work`;
     if (mode === "group") clearHash();
