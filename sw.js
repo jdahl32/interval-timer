@@ -1,7 +1,7 @@
 // Lets the timer open with no signal (e.g. a gym basement).
 // Network first, so updates you push to GitHub show up straight away;
 // the saved copy is only used when the phone is offline.
-const CACHE = "interval-v1";
+const CACHE = "interval-v2";
 const CORE = ["./", "./index.html", "./guide.html", "./manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png"];
 
